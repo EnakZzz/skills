@@ -1,0 +1,22 @@
+{
+  "name": "enakzzz",
+  "owner": {
+    "name": "Qi",
+    "url": "https://github.com/EnakZzz"
+  },
+  "description": "Agent skills for writing code that agents can find cheaply, as an installable Claude Code plugin.",
+  "plugins": [
+    {
+      "name": "enakzzz-skills",
+      "source": "./",
+      "description": "Skills that make new code cheap for agents to locate and read, with mechanically checkable acceptance passes.",
+      "category": "engineering",
+      "keywords": [
+        "engineering",
+        "code-quality",
+        "grep",
+        "token-efficiency"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "name": "enakzzz-skills",
+  "version": "0.1.0",
+  "description": "Agent skills focused on making codebases cheap for agents to read. Every rule is mechanically checkable and verified against a real repository.",
+  "author": {
+    "name": "Qi",
+    "url": "https://github.com/EnakZzz"
+  },
+  "homepage": "https://github.com/EnakZzz/skills",
+  "repository": "https://github.com/EnakZzz/skills",
+  "license": "MIT",
+  "keywords": [
+    "engineering",
+    "skills",
+    "code-quality",
+    "grep",
+    "token-efficiency",
+    "code-review"
+  ],
+  "skills": [
+    "./skills/engineering/writing-greppable-code"
+  ]
+}
