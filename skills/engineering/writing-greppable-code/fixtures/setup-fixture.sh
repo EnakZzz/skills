@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 生成 writing-greppable-code 的验收夹具仓库。
-# 只造文件，不做任何判定。
+# Builds the acceptance fixture repository for writing-greppable-code.
+# It only creates files; it makes no judgements.
 set -euo pipefail
 
 FIXTURE="${1:-/tmp/greppable-fixture}"
@@ -11,9 +11,11 @@ git init -q
 git config user.email fixture@example.com
 git config user.name fixture
 
-# --- 基线：已提交的历史代码，含一处历史违规，验收必须放过它 ---
+# --- Baseline: committed history, including one historical violation the
+# --- acceptance pass must let through.
 cat > src/legacy_data.ts <<'EOF'
-// 历史文件：名字很泛，但本次未改动，验收必须跳过
+// Historical file: very generic name, but untouched in this task,
+// so the acceptance pass must skip it.
 export function data(x: number) { return x; }
 EOF
 cat > src/index.ts <<'EOF'
@@ -21,23 +23,25 @@ export { resolveToolchainRoot } from "./app/resolve_toolchain_root";
 EOF
 git add -A && git commit -q -m "baseline"
 
-# --- 以下为"本次改动"，未提交，构成验收范围 ---
+# --- Everything below is "this task's changes": uncommitted, and therefore
+# --- the acceptance scope.
 
-# 违规 A（规则1）：泛名黑名单命中 + 与历史文件同名定义撞车
+# Violation A (rule 1): hits the generic-name blacklist, and collides with a
+# same-named definition in the historical file.
 cat > src/app/data_manager.ts <<'EOF'
 export function data(input: string) { return input; }
 export class Manager {}
 EOF
 
-# 合规：名字唯一且可 grep
+# Compliant: unique, greppable name.
 cat > src/app/resolve_toolchain_root.ts <<'EOF'
 export function resolveToolchainRoot(sdk: string): string { return sdk; }
 EOF
 
-# 违规 B（规则2）：超出默认 250 行上限
+# Violation B (rule 2): over the default 250-line limit.
 { echo "export const rows = ["; for i in $(seq 1 300); do echo "  $i,"; done; echo "];"; } > src/app/huge_table.ts
 
-# 违规 C（规则3）：从模块外部直插 internal 路径
+# Violation C (rule 3): reaches into an internal path from outside the module.
 cat > src/app/reach_inside.ts <<'EOF'
 import { secretToken } from "../core/internal/secret_token";
 export const leaked = secretToken;
@@ -46,7 +50,8 @@ cat > src/core/internal/secret_token.ts <<'EOF'
 export const secretToken = "s";
 EOF
 
-# 假阳性素材：测试文件与语言强制名，验收必须一条都不报
+# False-positive controls: a test file and a language-mandated name.
+# The acceptance pass must report neither.
 cat > tests/resolve_toolchain_root.test.ts <<'EOF'
 export function data() { return 1; }
 export class Manager {}

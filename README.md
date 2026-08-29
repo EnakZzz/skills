@@ -1,18 +1,104 @@
 # Skills
 
-Agent skills focused on one idea: **make code cheap for agents to find, at write time.**
+Agent skills focused on one idea: **make code cheap for agents to find, at write
+time.**
 
-> **Note on language:** the skill files themselves are written in Chinese. This README is bilingual — English summary first, Chinese detail below.
+Tools like code-graph indexers are *read-time compensation*: the code can be
+written any way at all, and a separate index is built afterwards to cope with it.
+These skills invert that — they constrain how code is written so that `grep` and
+`glob` are already a good enough index.
 
----
+The design rule throughout: **only conventions that a machine can check make it
+into an acceptance rule.** No hand-written "what / deps / used-by" file headers —
+that metadata drifts, and a stale index is worse than no index, because the agent
+believes it and then goes the wrong way.
 
-## English summary
+## Skills in this repo
 
-Tools like code-graph indexers are *read-time compensation*: the code can be written any way at all, and a separate index is built afterwards to cope with it. These skills invert that — they constrain how code is written so that `grep` and `glob` are already a good enough index.
+### `writing-greppable-code`
 
-The design rule throughout: **only conventions that a machine can check make it into an acceptance rule.** No hand-written "what / deps / used-by" file headers — that metadata drifts, and a stale index is worse than no index, because the agent believes it and then goes the wrong way.
+An agent's primary index is grep. Code that is friendly to grep is cheap for an
+agent to work with.
 
-### Install
+What actually burns tokens is never "there's no dependency graph". It is three
+things: **locating** (not knowing which file to read, and grep returning noise),
+**scaffolding** (being forced to pull in a lot of unrelated context to understand
+one function), and **chasing chains** (following calls across files, where every
+hop is another full Read).
+
+The skill has two parts:
+
+- **Part A, write-time guidance** — six rules to read before you start (unique
+  greppable names, file granularity, dependency direction, contracts separate
+  from implementations, paths carry meaning, one entry point per module)
+- **Part B, acceptance pass before delivery** — three mechanical checks over the
+  current diff, reporting each as "pass / fail + exact location"
+
+**New code only; it is not a health check on the existing tree.** Reporting
+hundreds of historical issues on the first run in an existing repository means
+the user's first reaction is to turn it off. Old code enters scope only when the
+task happens to be rewriting it.
+
+Zero dependencies: only `git` / `grep` / `wc`. Not tied to a language, nothing to
+install.
+
+## How this differs from a style guide
+
+Every acceptance rule here was **run against real repositories and corrected**,
+rather than reasoned out on paper.
+
+Development used a controlled fixture (3 planted violations plus 4
+false-positive controls) alongside a real 1715-file changeset. Half the commands
+written in the plan turned out to be wrong, and every one of those was exposed by
+running them:
+
+| Symptom | Fix |
+|---|---|
+| Every Rust type with an `impl` block reported as a collision | remove `impl` from the definition-keyword list |
+| Command hit the 2-minute timeout | `grep -r` → `git grep`, 2min → 0.4s |
+| New files not scanned at all | add `--untracked` |
+| Documentation code snippets counted as definitions | exclude non-source paths |
+| `Manager` missed | add `-i` to the blacklist match |
+| **35 false positives**: local variables like `var process = ...` | remove `var`/`let`/`const` from the definition-keyword list |
+| `struct data` inside a comment matched | add a comment-line filter |
+| `IntegrationTests/` not excluded | match directory names by containment |
+
+Final state: the fixture's 3 violations detected exactly, and **zero false
+positives** across 1061 source files in the real repository.
+
+Full design trade-offs and the validation record are in
+[DESIGN.md](skills/engineering/writing-greppable-code/DESIGN.md); the fixture
+generator is
+[fixtures/setup-fixture.sh](skills/engineering/writing-greppable-code/fixtures/setup-fixture.sh)
+— run it yourself to reproduce the results.
+
+## Known limitations
+
+Stated here as well as inside the skill, not hidden:
+
+1. **Symbols defined with a top-level `const` are not checked.** This is the
+   price of eliminating those 35 false positives — a deliberate choice to
+   under-report rather than over-report.
+2. **Only direct two-way cycles are detected**, not multi-hop cycles. Full
+   cross-language cycle detection needs real dependency resolution, which is
+   outside the "zero dependencies, plain portable commands" boundary.
+3. **The file-granularity rule is noisy.** In a changeset that migrated an entire
+   build system, 13% of files exceeded 250 lines. On a normal-sized task that is
+   roughly 1 file per 10 needing human judgement; a large migration will leave
+   hundreds to judge.
+
+## Configuration
+
+The file line limit defaults to 250. A project can override it with one line in
+its own `CLAUDE.md`:
+
+```
+greppable: max-file-lines = 400
+```
+
+No extra configuration file is introduced.
+
+## Install
 
 **Claude Code plugin** (managed, updates when this repo ships):
 
@@ -32,71 +118,10 @@ Then:
 git clone https://github.com/EnakZzz/skills.git && cp -r skills/skills/engineering/writing-greppable-code ~/.claude/skills/
 ```
 
----
+## Acknowledgement
 
-## 中文说明
-
-### 收录的 skill
-
-#### `writing-greppable-code`
-
-Agent 的一级索引是 grep。让代码对 grep 友好，就是让它对 agent 便宜。
-
-真正消耗 token 的从来不是"没有依赖图"，而是三件事：**定位**（不知道该读哪个文件，grep 回来一堆噪音）、**铺垫**（为看懂一个函数被迫读进大量无关上下文）、**追链**（跨文件跟调用关系，每跳一次就是一次全量 Read）。
-
-这个 skill 分两部分：
-
-- **Part A 写时指导** —— 动手前读的六条规则（命名唯一可 grep、文件粒度、依赖方向、契约与实现分离、路径即语义、模块入口单一）
-- **Part B 交付前验收** —— 对本次 diff 跑三条机械检查，逐条给「过／不过 + 具体位置」
-
-**只管新代码，不体检历史代码。** 存量仓库里一次报几百条历史问题，用户第一反应就是关掉它。老代码只在本次正好要重写它时才纳入。
-
-零依赖：只用 `git` / `grep` / `wc`，不绑定语言、不需安装任何东西。
-
-### 这个 skill 和别的规范文档有什么不同
-
-它的每条验收规则都在**真实仓库上跑过并修正过**，不是想当然写出来的。
-
-开发时用一个受控夹具（精确埋 3 条违规 + 4 个假阳性对照）加一个真实的 1715 文件变更集做验证。结果是计划里写的命令有一半是错的，全部由实测暴露：
-
-| 症状 | 修正 |
-|---|---|
-| 每个带 `impl` 块的 Rust 类型都被判撞车 | 定义关键字表移除 `impl` |
-| 命令跑满 2 分钟超时 | `grep -r` → `git grep`，2min → 0.4s |
-| 新增文件根本没参与检查 | 加 `--untracked` |
-| 文档代码片段被算成定义 | 排除非源码路径 |
-| `Manager` 漏报 | 黑名单匹配加 `-i` |
-| **35 条误报**：`var process = ...` 等局部变量 | 定义关键字表移除 `var`/`let`/`const` |
-| 注释里的 `struct data` 被命中 | 加注释行过滤 |
-| `IntegrationTests/` 未被排除 | 目录名改为按包含匹配 |
-
-最后收敛到：夹具 3 条违规精确命中，真实仓库 1061 个源文件**零误报**。
-
-完整的设计取舍与验证记录见 [DESIGN.md](skills/engineering/writing-greppable-code/DESIGN.md)，夹具生成器见 [fixtures/setup-fixture.sh](skills/engineering/writing-greppable-code/fixtures/setup-fixture.sh)——可以自己跑一遍复验。
-
-### 已知限制
-
-写在这里，也写在 skill 里，不掩盖：
-
-1. **顶层 `const` 定义的符号不参与检查。** 这是消除那 35 条误报的代价 —— 刻意选择漏报而非误报。
-2. **只检测直接双向环**，不追多跳环路。跨语言完整环检测需要真正的依赖解析，超出「零依赖、纯通用命令」的边界。
-3. **文件粒度规则有噪音。** 在一个整套构建系统迁移的变更集里，13% 的文件超过 250 行。正常规模任务约每 10 个文件出 1 个需要人判断；大规模迁移会有上百条待判。
-
-### 配置
-
-文件行数上限默认 250。项目可在自己的 `CLAUDE.md` 里写一行覆盖：
-
-```
-greppable: max-file-lines = 400
-```
-
-不引入额外配置文件。
-
----
-
-## 致谢
-
-仓库结构参考 [mattpocock/skills](https://github.com/mattpocock/skills)。
+Repository structure modelled on
+[mattpocock/skills](https://github.com/mattpocock/skills).
 
 ## License
 

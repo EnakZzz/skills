@@ -1,142 +1,187 @@
-# writing-greppable-code — 设计文档
+# writing-greppable-code — design notes
 
-日期：2026-08-29
+Date: 2026-08-29
 
-## 问题
+## The problem
 
-codegraph / LSP index 这类方案是 **read-time 补偿**：代码写成什么样都得硬啃，然后外挂一层索引。
-本 skill 把它反过来做成 **write-time 约束**：写的时候就让代码本身好被检索。
+Solutions like codegraph and LSP indexes are **read-time compensation**: code can
+be written any way at all, and a separate index is bolted on afterwards to cope
+with it. This skill inverts that into a **write-time constraint** — make the code
+itself easy to search as it is written.
 
-真正消耗 agent token 的不是"没有图"，而是三件事：
+What actually burns an agent's tokens is not "no graph". It is three things:
 
-1. **定位** —— 不知道该读哪个文件，grep 回来一堆噪音
-2. **铺垫** —— 为看懂一个函数，被迫读进大量无关上下文
-3. **追链** —— 跨文件跟调用关系，每跳一次就是一次全量 Read
+1. **Locating** — not knowing which file to read, and grep returning noise
+2. **Scaffolding** — being forced to pull in a lot of unrelated context just to
+   understand one function
+3. **Chasing chains** — following call relationships across files, where every
+   hop is another full Read
 
-因此目标不是"生成给 agent 看的元数据"，而是**让 grep 和 glob 本身成为足够好的索引**。
+So the goal is not "generate metadata for the agent to read". The goal is to
+**make grep and glob themselves a good enough index**.
 
-## 关键判断
+## Key judgements
 
-- **不写手写元数据。** 文件头的 what/deps/used-by 摘要必然 drift，过期索引比没有索引更贵——agent 会信它然后走错方向。
-- **只保留机械可校验的约定。** 检查不了的约定不进验收项。
-- **文件粒度有最优值，不是越小越好。** 每次 Read 有固定开销，切太碎会把"读一个文件"变成"跳七次"。
-- **不制造噪音。** 存量仓库里一次报几百条历史问题，用户第一反应是关掉它。只管新代码。
+- **No hand-written metadata.** what/deps/used-by headers will drift, and a stale
+  index costs more than no index — the agent believes it and then goes the wrong
+  way.
+- **Only mechanically checkable conventions.** A convention that can't be checked
+  doesn't become an acceptance rule.
+- **File granularity has an optimum; smaller is not better.** Every Read has
+  fixed overhead, and over-splitting turns "read one file" into "hop seven
+  times".
+- **Don't generate noise.** Reporting hundreds of historical issues on the first
+  run in an existing repository means the user's first reaction is to turn it
+  off. Cover new code only.
 
-## 形态
+## Form
 
-单个 skill，personal 级安装：
+A single skill, installed at the personal level:
 
 ```
 ~/.claude/skills/writing-greppable-code/
   SKILL.md
-  DESIGN.md   ← 本文件
+  DESIGN.md   <- this file
 ```
 
-不绑定项目、不绑定语言、无需安装依赖。所有检查只用 `grep` / `ls` / `wc` / `git`。
+Not tied to a project, not tied to a language, no dependencies to install. Every
+check uses only `grep` / `ls` / `wc` / `git`.
 
-## 结构
+## Structure
 
-### Part A — 写时指导（动手前读，内置）
+### Part A — write-time guidance (read before writing, built in)
 
-六条规则，每条配一到两个正反例，不写长篇道理。前三条同时是验收项。
+Six rules, each with one or two examples and counter-examples, no long essays.
+The first three double as acceptance rules.
 
-| # | 规则 | 验收项 |
+| # | Rule | Acceptance rule |
 |---|---|---|
-| 1 | 符号名全局唯一、可 grep | 是 |
-| 2 | 文件职责单一、粒度受控 | 是 |
-| 3 | 依赖方向单向、无环 | 是 |
-| 4 | 契约与实现分离（类型/接口单独成文件） | 否 |
-| 5 | 路径即语义（看目录能预判内容） | 否 |
-| 6 | 模块入口单一可发现 | 否 |
+| 1 | Symbol names globally unique and greppable | yes |
+| 2 | One responsibility per file, bounded size | yes |
+| 3 | Dependencies flow one way, no cycles | yes |
+| 4 | Contracts separate from implementations (types/interfaces in their own files) | no |
+| 5 | Paths carry meaning (the directory predicts the contents) | no |
+| 6 | One discoverable entry point per module | no |
 
-### Part B — 收尾验收（核心动作）
+### Part B — acceptance pass at wrap-up (the core action)
 
-任务收尾、交付前执行。
+Run as the task wraps up, before delivery.
 
-**1. 定范围**
+**1. Determine scope**
 
-`git diff --name-only`（含未跟踪的新文件）取本次触碰的文件，只保留：
+Take the files touched in this task via `git diff --name-only` (plus untracked
+new files), and keep only:
 
-- 新增文件
-- 被大幅改写的文件 —— 定义为：本次 diff 在该文件的改动行数 ≥ 该文件当前总行数的 50%
+- newly added files
+- substantially rewritten files — defined as: lines changed by this diff in that
+  file ≥ 50% of the file's current total line count
 
-仅小幅修改的老文件跳过。历史代码只在"本次正好要重写它"时才纳入。
+Skip existing files that were only lightly modified. Old code enters scope only
+when this task happens to be rewriting it.
 
-**2. 规则 1 — 命名**
+**2. Rule 1 — naming**
 
-- 提取本次新增的公开符号
-- 对泛名黑名单匹配：`handle` `process` `manager` `helper` `util` `data` `info` `common` `base`
-- 对每个新增符号做全词 grep，判不过的条件（满足其一）：
-  - 仓库中存在同名的另一处**定义**（名字撞车，grep 无法区分）
-  - 全词命中数 > 30（名字太泛，定位它本身就是一次翻找）
+- Extract the public symbols added in this task
+- Match against the generic-name blacklist: `handle` `process` `manager`
+  `helper` `util` `data` `info` `common` `base`
+- Whole-word grep each added symbol; fail on either of:
+  - another **definition** of the same name exists in the repository (a
+    collision — grep cannot tell them apart)
+  - more than 30 whole-word hits (the name is so generic that locating it is
+    itself a search)
 
-**3. 规则 2 — 粒度**
+**3. Rule 2 — granularity**
 
-- 统计范围内文件行数，默认上限 250
-- 超限文件尝试用一句话概括职责；概括不了就是职责不单一，拆
+- Count lines for the in-scope files; default limit 250
+- For files over the limit, try to summarize the responsibility in one sentence;
+  if you can't, it does more than one thing — split it
 
-**4. 规则 3 — 依赖**
+**4. Rule 3 — dependencies**
 
-检查本次新增的 import / use：
+Check the imports / uses added in this task:
 
-- 有没有制造环
-- 有没有绕过公开入口、直接引用其他模块内部路径
+- do they create a cycle
+- do they bypass a public entry point and reference another module's internal
+  path directly
 
-**5. 判定**
+**5. Verdict**
 
-逐条输出「过 / 不过 + 具体位置」。不过就回去改，改完重跑 2–4 步。
+Report each rule as "pass / fail + exact location". A fail means go back and fix
+it, then re-run steps 2–4.
 
-## 三个必须处理的细节
+## Three details that must be handled
 
-**假阳性排除。** 以下一律不参与命名检查，否则第一次运行就会误报，用户当场关掉：
+**False-positive exclusions.** None of the following take part in the naming
+check; skip this and the first run produces false positives and the user turns it
+off on the spot:
 
-- 语言/框架强制的名字：`main` `new` `Default` `index.ts` `mod.rs` `__init__.py` 等
-- 测试文件
-- 生成代码
+- names mandated by a language or framework: `main`, `new`, `Default`,
+  `index.ts`, `mod.rs`, `__init__.py`, etc.
+- test files
+- generated code
 
-**阈值覆盖。** 默认行数上限 250。项目可在自己的 `CLAUDE.md` 中写一行覆盖：
+**Threshold override.** The default line limit is 250. A project may override it
+with one line in its own `CLAUDE.md`:
 
 ```
 greppable: max-file-lines = 400
 ```
 
-skill 读到就用项目值。不引入额外配置文件。
+The skill uses the project's value when it finds that line. No extra
+configuration file is introduced.
 
-**豁免机制。** 允许某条不过但说明理由后继续，但**必须显式说出来**，不能静默跳过。没有豁免口子的验收机制，遇到第一个合理例外就会被整个绕过。
+**Waiver mechanism.** A rule may be waived and the work continued, provided the
+reason is given — but it must be **stated explicitly**, never skipped silently.
+An acceptance mechanism with no waiver escape hatch gets bypassed wholesale at
+the first legitimate exception.
 
-## 明确不做
+## Explicitly out of scope
 
-- 全仓体检模式 —— 等这版跑顺再说
-- 索引文件生成 / 维护 —— 引入 drift 负担，且会与具体项目耦合
-- 死代码检测、注释覆盖率 —— 是 linter 的活
-- 文件头文档模板 —— 正是本设计判定为有害的手写元数据
+- Whole-repository audit mode — revisit once this version runs smoothly
+- Index file generation / maintenance — introduces a drift burden and couples to
+  specific projects
+- Dead-code detection, comment coverage — that's a linter's job
+- File-header documentation templates — precisely the hand-written metadata this
+  design judges harmful
 
-## 成功判据
+## Success criteria
 
-- 在一个陌生项目里首次运行，误报为零
-- 常见情况下验收一次通过（因为 Part A 已内置到写码过程），checklist 主要起兜底作用
-- 整个验收在一次 diff 上跑完，只需若干 grep 和一次行数统计
+- Zero false positives on the first run in an unfamiliar project
+- The acceptance pass usually passes first time (because Part A is already built
+  into the writing process); the checklist mainly acts as a backstop
+- The whole pass runs over a single diff, needing only a handful of greps and one
+  line count
 
-## 验证记录（2026-08-29）
+## Validation record (2026-08-29)
 
-**夹具判定**：与期望表完全一致 —— 3 条违规各归其位，4 个对照文件（测试文件、`mod.ts`、未改动的历史泛名文件、正常 re-export）零误报。
+**Fixture verdict**: exactly matched the expectation table — the 3 violations
+each landed on the right rule, and the 4 control files (test file, `mod.ts`, an
+untouched historical file with a generic name, a normal re-export) produced zero
+false positives.
 
-**真实仓库**：`unitysource2022` 当前变更集，1715 个文件，排除后 1061 个源文件。规则 1a 与规则 3a 最终**零误报**。
+**Real repository**: the current changeset of `unitysource2022`, 1715 files,
+1061 source files after exclusions. Rules 1a and 3a ended with **zero false
+positives**.
 
-**为消除误报做的修正**（全部由实测驱动，非预设）：
+**Corrections made to eliminate false positives** (all driven by actually
+running the checks, none anticipated):
 
-| # | 症状 | 根因 | 修正 |
+| # | Symptom | Root cause | Fix |
 |---|---|---|---|
-| 1 | 每个带 impl 块的 Rust 类型都被判撞车 | `impl` 被当成定义关键字 | 从 `$DEF` 移除 `impl` |
-| 2 | 命令跑满 2 分钟超时 | `grep -r` 扫整个引擎树 | 改用 `git grep`，2min → 0.4s |
-| 3 | 新增文件完全不参与检查 | `git grep` 默认只搜已跟踪文件 | 加 `--untracked` |
-| 4 | 文档代码片段被算成定义 | 未排除非源码文件 | 加 `$NONSRC` 路径排除 |
-| 5 | `Manager` 漏报 | 黑名单大小写敏感 | 黑名单匹配加 `-i` |
-| 6 | **35 条误报**：`var process = ...` 等局部变量 | `var`/`let`/`const` 在 `$DEF` 中 | 从 `$DEF` 移除三者 |
-| 7 | 注释里的 `struct data` 被命中 | 未滤注释行 | 加 `$NOCOMMENT` 过滤 |
-| 8 | `IntegrationTests/` 未被排除 | 测试路径按相等匹配 | 改为按**包含**匹配目录名 |
+| 1 | Every Rust type with an impl block reported as a collision | `impl` treated as a definition keyword | remove `impl` from `$DEF` |
+| 2 | Command hit the 2-minute timeout | `grep -r` scanning the whole engine tree | switch to `git grep`, 2min → 0.4s |
+| 3 | New files not scanned at all | `git grep` searches only tracked files by default | add `--untracked` |
+| 4 | Documentation code snippets counted as definitions | non-source files not excluded | add `$NONSRC` path exclusions |
+| 5 | `Manager` missed | blacklist match was case-sensitive | add `-i` to the blacklist match |
+| 6 | **35 false positives**: local variables like `var process = ...` | `var`/`let`/`const` present in `$DEF` | remove all three from `$DEF` |
+| 7 | `struct data` inside a comment matched | comment lines not filtered | add the `$NOCOMMENT` filter |
+| 8 | `IntegrationTests/` not excluded | test paths matched by equality | match directory names by **containment** |
 
-修正 6 的代价是顶层 `const` 定义的符号不再参与检查（漏报）。这是刻意取舍：宁可漏报，不可误报。
+The cost of fix 6 is that symbols defined with a top-level `const` are no longer
+checked (under-reporting). That is a deliberate trade: prefer under-reporting to
+over-reporting.
 
-**规则 2 的噪音水平**：该变更集 1034 个文件中 137 个超 250 行（13%）。此变更集是整套构建系统迁移，量级不典型；按 13% 折算，正常任务改 10 个文件约 1 个需要人判断，可接受。
-
+**Noise level of rule 2**: 137 of the 1034 files in that changeset exceed 250
+lines (13%). That changeset is a whole build-system migration, so its scale is
+atypical; extrapolating at 13%, a normal 10-file task yields about 1 file needing
+human judgement, which is acceptable.
